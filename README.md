@@ -50,4 +50,4 @@ sudo ./tsc stop && sudo tar czf /root/truspace-$(date +%F).tgz -C /opt/truspace 
 **Open WebUI** (KI-Admin) ist nur über einen SSH-Tunnel erreichbar:
 `ssh -L 3333:127.0.0.1:3333 user@server`, dann im Browser http://localhost:3333 öffnen.
 
-**SMTP später einrichten:** Trag `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` und `SMTP_TLS` in `/opt/truspace/.env` ein. Danach `sudo ./tsc up -d backend` ausführen.
+**E-Mail-Versand (SMTP) einrichten:** `sudo ./smtp.sh` fragt die Zugangsdaten ab und schickt zuerst eine Testmail. Nur wenn die durchgeht, schreibt es die Werte in die `.env` und startet das Backend neu. Optional kannst du dabei festlegen, dass neue Konten erst nach einer E-Mail-Bestätigung freigeschaltet werden, und die Registrierung auf bestimmte Domains beschränken.
