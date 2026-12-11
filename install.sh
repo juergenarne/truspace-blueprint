@@ -175,6 +175,13 @@ cat > "$OVERRIDE_FILE" <<'EOF'
 # Hier: alles nur auf 127.0.0.1, IPFS-Gateway gar nicht (nur intern genutzt, 8080 ist belegt).
 services:
   backend:
+    # Upstream-Image ist defekt (sqlite3 braucht glibc 2.38, Migrationen scheitern unter
+    # Node 22.23) -> lokal gebaute Reparatur-Schicht aus ./blueprint-backend
+    image: truspace-backend-blueprint:${VERSION_BACKEND:-latest}
+    build:
+      context: ./blueprint-backend
+      args:
+        BASE_IMAGE: kfwopensource/truspace-backend:${VERSION_BACKEND:-latest}
     restart: unless-stopped
     ports: !override
       - "127.0.0.1:${API_PORT}:${API_PORT}"
@@ -187,6 +194,10 @@ services:
     restart: unless-stopped
     ports: !override
       - "127.0.0.1:${FRONTEND_PORT}:${FRONTEND_PORT}"
+    volumes:
+      # Upstream-Image enthält die Nutzungsbedingungen nicht (start.sh kopiert sie nur
+      # vor einem lokalen Build hinein) -> Registrierungsseite: "Failed to fetch terms"
+      - ./volumes/general/terms:/app/public/terms:ro
   ipfs0:
     ports: !override
       - "127.0.0.1:${SWARM_PORT}:${SWARM_PORT}"
@@ -203,6 +214,59 @@ services:
     environment:
       ENV: prod
       GLOBAL_LOG_LEVEL: INFO
+EOF
+
+# Reparatur-Schicht für das Backend-Image
+mkdir -p blueprint-backend
+cat > blueprint-backend/Dockerfile <<'EOF'
+# Erzeugt von install.sh (truspace-blueprint): Reparatur-Schicht über dem offiziellen Backend-Image
+#  1. sqlite3 passend zur glibc des Images neu kompilieren (Upstream-Binary braucht glibc 2.38)
+#  2. DB-Migrationen aus dem kompilierten dist/ ausführen statt per ts-node
+ARG BASE_IMAGE=kfwopensource/truspace-backend:latest
+FROM ${BASE_IMAGE}
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 make g++ \
+ && cd /app && npm rebuild sqlite3 --build-from-source \
+ && node -e 'require("sqlite3")' \
+ && apt-get purge -y python3 make g++ && apt-get autoremove -y \
+ && rm -rf /var/lib/apt/lists/* /root/.npm /root/.cache /tmp/*
+COPY --chown=node:node blueprint-migrate.js /app/blueprint-migrate.js
+RUN grep -q 'npx knex migrate:latest' /app/entrypoint.sh \
+ && sed -i 's#npx knex migrate:latest#node /app/blueprint-migrate.js#' /app/entrypoint.sh
+USER node
+EOF
+cat > blueprint-backend/blueprint-migrate.js <<'EOF'
+// Erzeugt von install.sh (truspace-blueprint): führt die vorkompilierten DB-Migrationen aus dist/ aus.
+// Grund: Node 22.23 lädt die .ts-Migrationen selbst (ohne ts-node) und scheitert an
+// Importen ohne Dateiendung. Namen werden als *.ts gespeichert -> kompatibel zu Upstream.
+const fs = require('fs');
+const path = require('path');
+const cfg = require('/app/dist/knexfile.js').default[process.env.NODE_ENV || 'production'];
+const dir = '/app/dist/src/shared/db/migrations';
+const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js')).sort();
+
+const knex = require('knex')({
+  ...cfg,
+  migrations: {
+    migrationSource: {
+      getMigrations: async () => files,
+      getMigrationName: (f) => f.replace(/\.js$/, '.ts'),
+      getMigration: async (f) => require(path.join(dir, f)),
+    },
+  },
+});
+
+knex.migrate
+  .latest()
+  .then(([batch, log]) => {
+    console.log(log.length ? `Migrationen ausgeführt (Batch ${batch}): ${log.join(', ')}` : 'Datenbank ist aktuell');
+    return knex.destroy();
+  })
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
 EOF
 
 # Kleine Helfer-Datei, damit man später einfach "./tsc ps", "./tsc logs -f backend" usw. machen kann
@@ -227,12 +291,17 @@ if [[ ! -d volumes/general/terms ]]; then
   cp frontend/default_terms/* volumes/general/terms/ 2>/dev/null || true
 fi
 chown -R "$SVC_UID:$SVC_GID" volumes/ipfs0 volumes/cluster0
+# Backend läuft im Container als Benutzer "node" (UID/GID 1000) und muss in die DB schreiben
+chown -R 1000:1000 volumes/db volumes/clamav-scan
 
 c_info "Prüfe Compose-Konfiguration"
 ./tsc config -q
 
 c_info "Ziehe Images (beim ersten Mal mehrere GB, dauert etwas)"
-./tsc pull
+./tsc pull --ignore-buildable
+
+c_info "Baue repariertes Backend-Image (sqlite3 wird kompiliert, ca. 1–3 Minuten)"
+./tsc build --pull backend
 
 c_info "Starte Container"
 ./tsc up -d --remove-orphans
