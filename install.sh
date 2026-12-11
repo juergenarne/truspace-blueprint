@@ -178,6 +178,11 @@ services:
     restart: unless-stopped
     ports: !override
       - "127.0.0.1:${API_PORT}:${API_PORT}"
+    environment:
+      # Upstream-Compose reicht diese beiden nicht durch -> Backend nähme
+      # MASTER_PASSWORD=Kennwort123 und FRONTEND_URL=http://localhost:3000
+      MASTER_PASSWORD: ${MASTER_PASSWORD}
+      FRONTEND_URL: ${FRONTEND_URL}
   frontend:
     restart: unless-stopped
     ports: !override
